@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; img-src 'self' data: http://127.0.0.1:*; style-src 'self' 'unsafe-inline';" />
+  <title>手机同屏</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3h9A2.5 2.5 0 0 1 17 5.5v3h2.5A2.5 2.5 0 0 1 22 11v6.5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 8 17.5V15H5.5A2.5 2.5 0 0 1 3 12.5v-7Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11 9.5 15 12l-4 2.5v-5Z" fill="currentColor"/></svg>
+      </span>
+      <span class="brand-name">手机同屏</span>
+      <span class="brand-tag">局域网投屏</span>
+    </div>
+    <div class="topbar-right">
+      <span id="statusPill" class="status-pill waiting"><i class="dot"></i><span id="statusText">等待连接</span></span>
+      <div class="window-controls">
+        <button id="minBtn" class="win-btn" type="button" title="最小化" aria-label="最小化">
+          <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+        <button id="maxBtn" class="win-btn" type="button" title="最大化" aria-label="最大化">
+          <svg viewBox="0 0 12 12" width="11" height="11"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>
+        </button>
+        <button id="closeBtn" class="win-btn win-close" type="button" title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <!-- 等待连接 -->
+    <section id="waitingView" class="view waiting-view">
+      <div class="waiting-wrap">
+        <div class="mode-tabs" role="tablist" aria-label="投屏模式">
+          <button id="tabApp" class="mode-tab active" type="button" role="tab" aria-selected="true">App 投屏<span>画面显示在软件内</span></button>
+          <button id="tabSystem" class="mode-tab" type="button" role="tab" aria-selected="false">系统投屏<span>手机免装 App</span></button>
+        </div>
+
+      <div id="appPanel">
+      <div class="waiting-card">
+        <div class="waiting-head">
+          <div class="pulse-ring" aria-hidden="true"><span></span></div>
+          <h1>等待手机连接</h1>
+          <p>打开手机上的「手机同屏」App，扫描下方二维码即可投放画面</p>
+        </div>
+
+        <div class="qr-block">
+          <div class="qr-frame">
+            <img id="qrImage" alt="连接二维码" />
+          </div>
+          <div class="pair-code">
+            <span class="pair-label">配对码（固定）</span>
+            <div class="pair-value" id="pairCode">------</div>
+            <button id="refreshPairBtn" class="pair-refresh" type="button" title="手动刷新配对码">刷新</button>
+          </div>
+        </div>
+
+        <ol class="steps">
+          <li><span class="step-no">1</span><span>手机与电脑连接<strong>同一个 Wi-Fi</strong></span></li>
+          <li><span class="step-no">2</span><span>打开手机端 App，点击<strong>扫一扫</strong></span></li>
+          <li><span class="step-no">3</span><span>允许屏幕录制授权，画面即刻上屏</span></li>
+        </ol>
+
+        <div class="net-info">
+          <span>本机地址</span>
+          <select id="addressSelect" class="address-select" aria-label="选择连接地址"></select>
+          <span class="net-divider">·</span>
+          <span>端口</span>
+          <code id="portText">--</code>
+        </div>
+        <p class="address-hint" id="addressHint">多网卡时可切换地址，二维码会同步更新</p>
+      </div>
+      </div>
+
+      <!-- 系统投屏引导 -->
+      <div id="systemPanel" class="hidden">
+        <div class="system-card">
+          <div class="system-head">
+            <div class="system-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26"><rect x="2.5" y="4" width="19" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 21h8m-4-4v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12 7.5a4.5 4.5 0 0 1 4.5 4.5M12 10.5a1.5 1.5 0 0 1 1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+            </div>
+            <h1>用手机自带的投屏功能</h1>
+            <p>小米等安卓手机无需安装 App，通过系统投屏即可连接这台电脑</p>
+          </div>
+
+          <div class="system-actions">
+            <button id="openSettingsBtn" class="btn btn-primary" type="button">① 打开电脑投屏设置</button>
+            <button id="openReceiverBtn" class="btn btn-primary" type="button">② 启动接收窗口</button>
+          </div>
+
+          <ol class="steps system-steps">
+            <li><span class="step-no">①</span><span>点上方按钮，在设置中开启<strong>"投影到此电脑"</strong>，并允许被发现</span></li>
+            <li><span class="step-no">②</span><span>点"启动接收窗口"，让电脑进入<strong>等待连接</strong>状态</span></li>
+            <li><span class="step-no">③</span><span>小米手机下拉快捷面板 → <strong>投屏 / 无线显示</strong> → 选择这台电脑</span></li>
+          </ol>
+
+          <div class="system-note">
+            <strong>请注意</strong>
+            <p>此模式下手机画面由 Windows 系统的"无线显示器"窗口显示，<b>不会出现在软件窗口内</b>，本软件承担设置引导。若希望画面显示在软件里，请切回"App 投屏"模式并安装手机端 App。</p>
+          </div>
+
+          <div class="system-req">
+            <span>要求：Win11 22H2+ 或 Win10，且已安装"无线显示器"可选功能</span>
+          </div>
+        </div>
+      </div>
+      </div>
+    </section>
+
+    <!-- 已连接 -->
+    <section id="connectedView" class="view connected-view hidden">
+      <div class="connected-card">
+        <div class="connected-hero">
+          <div class="connected-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="30" height="30"><rect x="6" y="2" width="12" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 4.5h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M9 9l6 3-6 3V9Z" fill="currentColor"/></svg>
+          </div>
+          <h1>手机已连接</h1>
+          <p>画面已在独立投屏窗口显示，可在那里调整手机外形、大小和位置</p>
+        </div>
+
+        <div class="connected-stats">
+          <div class="stat-item"><span class="stat-label">设备</span><span id="deviceName" class="stat-value">--</span></div>
+          <div class="stat-item"><span class="stat-label">分辨率</span><span id="resolution" class="stat-value">--</span></div>
+          <div class="stat-item"><span class="stat-label">帧率</span><span id="fpsText" class="stat-value">-- FPS</span></div>
+        </div>
+
+        <div class="connected-actions">
+          <button id="openMirrorBtn" class="btn btn-primary" type="button">打开投屏窗口</button>
+          <label class="shell-field">
+            <span>手机外形</span>
+            <select id="shellSelect" aria-label="选择手机外形">
+              <option value="classic">经典直板</option>
+              <option value="notch">刘海屏</option>
+              <option value="punch">挖孔屏</option>
+              <option value="rounded">曲面屏</option>
+              <option value="retro">复古按键</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="connected-footer">
+          <span class="hint">投屏窗口可拖动、可缩放、可置顶</span>
+          <button id="disconnectBtn" class="btn btn-ghost" type="button">断开连接</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footerbar">
+    <span>需在同一局域网使用 · 手机端请安装「手机同屏」App</span>
+    <button id="helpBtn" class="link-btn" type="button">使用说明</button>
+  </footer>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

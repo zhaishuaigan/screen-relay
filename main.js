@@ -1,0 +1,271 @@
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { exec } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const QRCode = require('qrcode');
+const { MirrorServer } = require('./mirror-server');
+
+let mainWindow = null;
+let mirrorWindow = null;
+let shellStyle = 'classic';
+let tokenFilePath = null;
+
+function getTokenFilePath() {
+  if (!tokenFilePath) {
+    tokenFilePath = path.join(app.getPath('userData'), 'pair-code.txt');
+  }
+  return tokenFilePath;
+}
+
+function generatePairCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function savePairCode(code) {
+  const filePath = getTokenFilePath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, code, 'utf8');
+}
+
+function loadPairCode() {
+  try {
+    const saved = fs.readFileSync(getTokenFilePath(), 'utf8').trim();
+    if (/^\d{6}$/.test(saved)) return saved;
+  } catch (_) {}
+  const code = generatePairCode();
+  savePairCode(code);
+  return code;
+}
+
+// 广播给所有窗口（主窗口 + 投屏窗口）
+function broadcast(channel, payload) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload);
+  }
+}
+
+const server = new MirrorServer({
+  onStateChange: (payload) => {
+    broadcast('state-change', payload);
+    // 手机连上时自动弹出投屏窗口，断开时关闭
+    if (payload.state === 'connected') {
+      createMirrorWindow();
+    } else if (mirrorWindow && !mirrorWindow.isDestroyed()) {
+      mirrorWindow.close();
+    }
+  },
+  onStats: (payload) => broadcast('stats', payload),
+  onError: (err) => {
+    if (err.code === 'EADDRINUSE') {
+      dialog.showErrorBox('端口被占用', `端口 ${server.port} 已被其他程序占用。\n可设置环境变量 PHONESCREEN_PORT 后重试。`);
+    } else {
+      dialog.showErrorBox('服务启动失败', err.message);
+    }
+  }
+});
+
+function send(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+// 显示主界面（投屏窗口关闭后返回）
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+// 隐藏主界面（开始投屏后只保留投屏窗口）
+function hideMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible()) mainWindow.hide();
+}
+
+// 独立的投屏窗口：无边框、可拖动、可缩放
+function createMirrorWindow() {
+  if (mirrorWindow && !mirrorWindow.isDestroyed()) {
+    mirrorWindow.focus();
+    hideMainWindow();
+    return;
+  }
+  mirrorWindow = new BrowserWindow({
+    width: 420,
+    height: 780,
+    minWidth: 260,
+    minHeight: 460,
+    title: '投屏窗口 - 手机同屏',
+    frame: false,
+    resizable: true,
+    backgroundColor: '#dbe8fb',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  mirrorWindow.loadFile(path.join(__dirname, 'renderer', 'mirror.html'));
+  mirrorWindow.on('closed', () => {
+    mirrorWindow = null;
+    // 关闭投屏窗口即结束投屏，避免只留主界面却仍在推流
+    if (server.getState().state === 'connected') server.disconnect();
+    // 返回主界面
+    showMainWindow();
+  });
+  // 开始投屏后隐藏主界面，只显示投屏窗口
+  hideMainWindow();
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1180,
+    height: 760,
+    minWidth: 820,
+    minHeight: 580,
+    title: '手机同屏',
+    frame: false,
+    backgroundColor: '#eaf1fb',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+function buildQr(host) {
+  const info = server.getInfo();
+  const address = host && info.addresses.some((a) => a.address === host)
+    ? host : info.ip;
+  const pairUri = `phonescreen://connect?host=${address}&port=${info.port}&token=${info.token}`;
+  return QRCode.toDataURL(pairUri, {
+    width: 360,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#1f2937', light: '#ffffff' }
+  }).then((qr) => ({ ...info, selectedIp: address, pairUri, qr }));
+}
+
+ipcMain.handle('get-info', async () => buildQr());
+
+ipcMain.handle('get-qr-for-host', async (_event, host) => buildQr(host));
+
+// 手动刷新配对码：写入用户配置后同步更新二维码与投屏窗口画面流
+ipcMain.handle('refresh-pair-code', async (_event, host) => {
+  const code = generatePairCode();
+  savePairCode(code);
+  server.setToken(code);
+  const info = await buildQr(host);
+  broadcast('token-change', { token: code, streamUrl: info.streamUrl });
+  return info;
+});
+
+ipcMain.handle('get-state', () => server.getState());
+
+ipcMain.handle('disconnect', () => server.disconnect());
+
+ipcMain.handle('open-external', async (_event, url) => {
+  if (typeof url === 'string' && /^https?:\/\//.test(url)) {
+    await shell.openExternal(url);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle('window-minimize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+});
+
+ipcMain.handle('window-maximize', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+    return false;
+  }
+  mainWindow.maximize();
+  return true;
+});
+
+ipcMain.handle('window-close', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+});
+
+// ---- 投屏窗口 ----
+ipcMain.handle('mirror-open', () => {
+  createMirrorWindow();
+  return true;
+});
+
+ipcMain.handle('mirror-close', () => {
+  if (mirrorWindow && !mirrorWindow.isDestroyed()) mirrorWindow.close();
+});
+
+ipcMain.handle('mirror-minimize', () => {
+  if (mirrorWindow && !mirrorWindow.isDestroyed()) mirrorWindow.minimize();
+});
+
+ipcMain.handle('get-shell-style', () => shellStyle);
+
+ipcMain.handle('set-shell-style', (_event, style) => {
+  const allowed = ['classic', 'notch', 'punch', 'rounded', 'retro'];
+  if (allowed.includes(style)) shellStyle = style;
+  broadcast('shell-style-change', shellStyle);
+  return shellStyle;
+});
+
+ipcMain.handle('get-always-on-top', () => {
+  return !!(mirrorWindow && !mirrorWindow.isDestroyed() && mirrorWindow.isAlwaysOnTop());
+});
+
+ipcMain.handle('toggle-always-on-top', () => {
+  if (!mirrorWindow || mirrorWindow.isDestroyed()) return false;
+  const next = !mirrorWindow.isAlwaysOnTop();
+  mirrorWindow.setAlwaysOnTop(next);
+  return next;
+});
+
+// 打开 Windows「投影到此电脑」设置页
+ipcMain.handle('open-project-settings', async () => {
+  try {
+    await shell.openExternal('ms-settings:project');
+    return true;
+  } catch (err) {
+    // 部分系统 ms-settings:project 未注册，退回控制面板式命令
+    exec('start ms-settings:project');
+    return false;
+  }
+});
+
+// 启动系统投屏接收窗口：Win11 22H2+ 为「无线显示器」，旧版为「连接」应用
+ipcMain.handle('open-wireless-receiver', async () => {
+  const commands = [
+    'start ms-screenmirroring:',
+    'start "" "ms-windows-store://pdp/?productid=9N1F85V9T8BN"',
+    'start WirelessDisplay',
+    'start Connect'
+  ];
+  for (const cmd of commands) {
+    await new Promise((resolve) => exec(cmd, () => resolve()));
+  }
+  return true;
+});
+
+app.whenReady().then(() => {
+  server.setToken(loadPairCode(), false);
+  server.start();
+  createWindow();
+});
+
+app.on('window-all-closed', () => {
+  server.stop();
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});

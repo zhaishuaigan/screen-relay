@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/.idea/
+android/*.iml
+
+# 编译产物（体积大，不入版本库；需要时运行构建脚本重新生成）
+发布包/*.exe
+发布包/*.apk
+build/*.tmp.ico
+

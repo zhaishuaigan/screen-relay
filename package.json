@@ -1,0 +1,55 @@
+{
+  "name": "phone-screen-mirror",
+  "version": "1.0.0",
+  "description": "手机同屏 - 局域网内把手机画面投到电脑上",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "node build/build-portable.js",
+    "check": "node --check main.js && node --check preload.js && node --check mirror-server.js && node --check renderer/renderer.js && node --check renderer/mirror.js && node --check build/build-portable.js"
+  },
+  "keywords": [
+    "投屏",
+    "同屏",
+    "手机同屏",
+    "screen-mirror"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  },
+  "build": {
+    "appId": "com.phonescreen.mirror",
+    "productName": "手机同屏",
+    "icon": "build/icon.ico",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "mirror-server.js",
+      "preload.js",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "手机同屏-绿色版.exe"
+    }
+  }
+}
