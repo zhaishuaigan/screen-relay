@@ -9,8 +9,8 @@ import org.json.JSONObject;
 final class RemoteInputController {
 
     private static final String TAG = "PhoneScreenInput";
-    private static int screenWidth = 1;
-    private static int screenHeight = 1;
+    private static volatile int screenWidth = 1;
+    private static volatile int screenHeight = 1;
 
     private RemoteInputController() {
     }

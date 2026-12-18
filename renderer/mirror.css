@@ -50,6 +50,9 @@ body { display: flex; flex-direction: column; }
 .m-btn.on { background: #fff; color: var(--blue-700); }
 .m-btn.icon-btn { width: 28px; height: 28px; display: inline-grid; place-items: center; padding: 0; }
 .m-btn.close:hover { background: #e81123; border-color: #e81123; }
+.orientation-btn { min-width: 40px; }
+/* 窄窗口下收起标题文字，给方向切换按钮腾出空间 */
+@media (max-width: 480px) { .m-brand span { display: none; } }
 
 /* 舞台 */
 .m-stage {
@@ -70,11 +73,11 @@ body { display: flex; flex-direction: column; }
   place-items: center;
 }
 
-/* 手机外壳：竖屏比例，高度撑满可用空间 */
+/* 手机外壳：比例跟随实际画面帧（横屏时自动变为宽屏），高度撑满可用空间 */
 .phone-shell {
   position: relative;
   height: 100%;
-  aspect-ratio: 9 / 19.5;
+  aspect-ratio: var(--screen-ratio, 9 / 19.5);
   max-width: 100%;
   background: #0b1220;
   border: 8px solid #111827;
@@ -82,7 +85,7 @@ body { display: flex; flex-direction: column; }
   box-shadow: 0 18px 40px rgba(15,23,42,.35), inset 0 0 0 2px #1f2937;
   padding: 0;
   overflow: hidden;
-  transition: border-radius .2s, border-width .2s;
+  transition: aspect-ratio .32s ease, width .32s ease, border-radius .2s, border-width .2s;
 }
 .phone-screen {
   position: absolute;
@@ -183,6 +186,46 @@ body[data-shell="retro"] .phone-notch {
   width: 16%; height: 4px; border-radius: 4px; background: #475569; z-index: 3;
 }
 .phone-notch, .phone-button { display: none; }
+
+/* ---- 横屏模式 ---- */
+/* 外壳比例由 --screen-ratio 决定，这里只调整装饰位置与舞台留白 */
+body[data-orientation="landscape"] .m-stage { gap: 8px; padding: 12px 14px 8px; }
+body[data-orientation="landscape"] .phone-shell { border-radius: 24px; }
+body[data-orientation="landscape"] .phone-screen { border-radius: inherit; }
+body[data-orientation="landscape"] .resize-hint { display: none; }
+
+/* 刘海移到左侧（手机横屏后物理摄像头在左边） */
+body[data-orientation="landscape"][data-shell="notch"] .phone-notch {
+  top: 50%; left: 0; transform: translateY(-50%);
+  width: 24px; height: 46%;
+  border: 1px solid #334155; border-left: 0;
+  border-top-right-radius: 16px; border-bottom-right-radius: 16px;
+  border-bottom-left-radius: 0;
+}
+body[data-orientation="landscape"][data-shell="notch"] .phone-notch::after {
+  right: auto; left: 8px; top: 50%; transform: translateY(-50%);
+}
+/* 挖孔移到左侧 */
+body[data-orientation="landscape"][data-shell="punch"] .phone-notch {
+  top: 50%; left: 12px; transform: translateY(-50%);
+}
+/* 曲面屏横屏边框更窄 */
+body[data-orientation="landscape"][data-shell="rounded"] .phone-shell {
+  border-width: 5px; border-radius: 30px;
+}
+body[data-orientation="landscape"][data-shell="rounded"] .phone-screen { border-radius: 30px; }
+/* 复古按键移到底部变右侧 */
+body[data-orientation="landscape"][data-shell="retro"] .phone-shell {
+  border-width: 10px 30px 10px 10px; border-radius: 14px;
+}
+body[data-orientation="landscape"][data-shell="retro"] .phone-button {
+  right: 8px; bottom: 50%; left: auto; transform: translateY(50%);
+  width: 7px; height: 30%; border-radius: 8px;
+}
+body[data-orientation="landscape"][data-shell="retro"] .phone-notch {
+  top: 50%; left: 5px; transform: translateY(-50%);
+  width: 4px; height: 16%; border-radius: 4px;
+}
 
 /* 信息条 */
 .m-info { flex: 0 0 auto; color: #334155; font-size: 12px; display: flex; gap: 7px; align-items: center; }

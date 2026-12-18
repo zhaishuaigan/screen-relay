@@ -22,6 +22,7 @@ import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.WindowManager;
 
 import androidx.annotation.Nullable;
@@ -75,8 +76,32 @@ public class CaptureService extends Service {
 
     private WebSocket webSocket;
     private OkHttpClient httpClient;
+    private DisplayManager displayManager;
     private int displayWidth = 1;
     private int displayHeight = 1;
+    private int captureDensity = 1;
+    private int captureWidth = 1;
+    private int captureHeight = 1;
+
+    // 手机在投屏过程中横竖屏切换时，重建虚拟显示以保持画面方向正确。
+    // 旋转动画期间该回调会连续触发多次，必须防抖，且任何失败都不能中断投屏连接。
+    private final DisplayManager.DisplayListener displayListener =
+            new DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int displayId) {}
+
+                @Override
+                public void onDisplayRemoved(int displayId) {}
+
+                @Override
+                public void onDisplayChanged(int displayId) {
+                    if (displayId != Display.DEFAULT_DISPLAY || stopping || mediaProjection == null) return;
+                    captureHandler.removeCallbacks(rotationCheckRunnable);
+                    captureHandler.postDelayed(rotationCheckRunnable, 500);
+                }
+            };
+
+    private final Runnable rotationCheckRunnable = this::doCheckRotation;
 
     private Bitmap reusableBitmap;
     private int[] reusablePixels;
@@ -95,6 +120,10 @@ public class CaptureService extends Service {
         captureThread = new HandlerThread("capture", android.os.Process.THREAD_PRIORITY_DISPLAY);
         captureThread.start();
         captureHandler = new Handler(captureThread.getLooper());
+        displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        if (displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, captureHandler);
+        }
         startForeground(NOTIFY_ID, buildNotification("准备投屏…"));
     }
 
@@ -170,18 +199,14 @@ public class CaptureService extends Service {
             int[] size = getDisplaySize();
             displayWidth = size[0];
             displayHeight = size[1];
-            int density = size[2];
+            captureDensity = size[2];
             // 控制指令使用比例坐标，安卓端按真实屏幕尺寸还原，投屏缩放不影响点击位置
             RemoteInputController.configure(displayWidth, displayHeight);
-            int width = displayWidth;
-            int height = displayHeight;
-            if (width > MAX_WIDTH) {
-                float scale = (float) MAX_WIDTH / width;
-                height = Math.round(height * scale);
-                width = MAX_WIDTH;
-            }
-            width &= ~1;
-            height &= ~1;
+            int[] capture = computeCaptureSize(size);
+            captureWidth = capture[0];
+            captureHeight = capture[1];
+            int width = captureWidth;
+            int height = captureHeight;
 
             String device = Build.MANUFACTURER + " " + Build.MODEL;
             String wsUrl = "ws://" + host + ":" + port + "/ws"
@@ -201,7 +226,7 @@ public class CaptureService extends Service {
 
             virtualDisplay = mediaProjection.createVirtualDisplay(
                     "PhoneScreenMirror",
-                    width, height, density,
+                    width, height, captureDensity,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     imageReader.getSurface(), null, captureHandler);
         } catch (Throwable t) {
@@ -378,18 +403,105 @@ public class CaptureService extends Service {
         return ok ? jpegOutput.toByteArray() : null;
     }
 
+    // 按最大宽度缩放并做 2 字节对齐，ImageReader 与虚拟显示共用同一尺寸
+    private int[] computeCaptureSize(int[] size) {
+        int width = size[0];
+        int height = size[1];
+        if (width > MAX_WIDTH) {
+            float scale = (float) MAX_WIDTH / width;
+            height = Math.round(height * scale);
+            width = MAX_WIDTH;
+        }
+        return new int[]{width & ~1, height & ~1};
+    }
+
+    // 投屏中旋转手机：重建采集通道以匹配新的宽高。
+    // 关键：先建新通道再释放旧通道，全程画面/连接不中断；任何失败都只回滚到旧通道，
+    // 绝不调用 fail()/stopSelf()，否则手机一横屏电脑端就会断开。
+    private void doCheckRotation() {
+        if (stopping || mediaProjection == null || virtualDisplay == null) return;
+        int[] size = getDisplaySize();
+        if (size[0] == displayWidth && size[1] == displayHeight) return;
+        Log.d(TAG, "orientation changed: " + displayWidth + "x" + displayHeight
+                + " -> " + size[0] + "x" + size[1]);
+
+        int newDisplayWidth = size[0];
+        int newDisplayHeight = size[1];
+        int newDensity = size[2];
+        int[] capture = computeCaptureSize(size);
+        int newCaptureWidth = capture[0];
+        int newCaptureHeight = capture[1];
+
+        // Android 14 起，同一个 MediaProjection(token) 只能 createVirtualDisplay 一次，
+        // 重复调用会抛 SecurityException 并使 token 失效，导致投屏断开。
+        // 因此旋转时绝不重建 VirtualDisplay：用它的 resize() + setSurface() 原地切换尺寸，
+        // 只新建一个 ImageReader（新建不受 token 限制），全程连接不中断。
+        ImageReader oldReader = imageReader;
+        ImageReader newReader = null;
+        try {
+            newReader = ImageReader.newInstance(newCaptureWidth, newCaptureHeight, PixelFormat.RGBA_8888, 3);
+            newReader.setOnImageAvailableListener(this::onImageAvailable, captureHandler);
+
+            // 原地调整虚拟显示尺寸并换到新 surface（不调用 createVirtualDisplay）
+            virtualDisplay.resize(newCaptureWidth, newCaptureHeight, newDensity);
+            virtualDisplay.setSurface(newReader.getSurface());
+
+            // 切换成功，提交新状态；virtualDisplay 实例自始至终是同一个
+            imageReader = newReader;
+            displayWidth = newDisplayWidth;
+            displayHeight = newDisplayHeight;
+            captureDensity = newDensity;
+            captureWidth = newCaptureWidth;
+            captureHeight = newCaptureHeight;
+            RemoteInputController.configure(displayWidth, displayHeight);
+            warmupEncoder(captureWidth, captureHeight);
+            notifyResolution();
+
+            // 最后才释放旧 reader（其 surface 已被替换，不会再有新帧）
+            if (oldReader != null) oldReader.close();
+            Log.d(TAG, "orientation switched via resize+setSurface: "
+                    + captureWidth + "x" + captureHeight);
+        } catch (Throwable t) {
+            // 切换失败：把虚拟显示尺寸和 surface 恢复到旧通道，保持投屏不中断
+            Log.w(TAG, "reconfigure capture failed, keep old channel", t);
+            if (newReader != null) {
+                try { newReader.close(); } catch (Throwable ignored) {}
+            }
+            try {
+                virtualDisplay.resize(captureWidth, captureHeight, captureDensity);
+                if (oldReader != null) virtualDisplay.setSurface(oldReader.getSurface());
+            } catch (Throwable ignored) {}
+            imageReader = oldReader;
+        }
+    }
+
+    private void notifyResolution() {
+        if (webSocket == null) return;
+        try {
+            JSONObject message = new JSONObject();
+            message.put("type", "device");
+            message.put("width", displayWidth);
+            message.put("height", displayHeight);
+            webSocket.send(message.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
     private int[] getDisplaySize() {
         DisplayMetrics metrics = new DisplayMetrics();
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            android.view.WindowMetrics windowMetrics = wm.getCurrentWindowMetrics();
+            // 用最大窗口指标反映物理屏幕尺寸：MainActivity 锁竖屏时，
+            // getCurrentWindowMetrics 可能仍是竖屏 bounds，导致检测不到横屏旋转。
+            android.view.WindowMetrics windowMetrics = wm.getMaximumWindowMetrics();
             android.graphics.Rect bounds = windowMetrics.getBounds();
-            metrics.densityDpi = Math.round(windowMetrics.getDensity() * 160);
-            return new int[]{bounds.width(), bounds.height(), metrics.densityDpi};
-        } else {
-            wm.getDefaultDisplay().getRealMetrics(metrics);
-            return new int[]{metrics.widthPixels, metrics.heightPixels, metrics.densityDpi};
+            int density = Math.round(windowMetrics.getDensity() * 160);
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return new int[]{bounds.width(), bounds.height(), density};
+            }
         }
+        wm.getDefaultDisplay().getRealMetrics(metrics);
+        return new int[]{metrics.widthPixels, metrics.heightPixels, metrics.densityDpi};
     }
 
     private void fail(String message) {
@@ -448,6 +560,13 @@ public class CaptureService extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
+        if (displayManager != null) {
+            try {
+                displayManager.unregisterDisplayListener(displayListener);
+            } catch (Throwable ignored) {
+            }
+            displayManager = null;
+        }
         running = false;
         lastMessage = "已停止投屏";
         broadcastStatus(MainActivity.STATE_STOPPED, lastMessage);

@@ -3,6 +3,7 @@ const api = window.mirrorApi;
 const el = {
   body: document.body,
   shellSelect: document.getElementById('shellSelect'),
+  orientationBtn: document.getElementById('orientationBtn'),
   canvas: document.getElementById('screenStream'),
   placeholder: document.getElementById('placeholder'),
   streamFlag: document.getElementById('streamFlag'),
@@ -30,6 +31,13 @@ let canvasWidth = 0;
 let canvasHeight = 0;
 let toastTimer = null;
 
+// ---- 横竖屏 ----
+// auto：跟随画面帧比例；portrait/landscape：用户强制指定窗口方向
+const ORIENTATION_MODES = ['auto', 'portrait', 'landscape'];
+const ORIENTATION_LABELS = { auto: '自动', portrait: '竖屏', landscape: '横屏' };
+let orientationMode = 'auto';
+let currentOrientation = 'portrait';
+
 // ---- 远程鼠标/键盘控制 ----
 let controlEnabled = true;
 let lastWheelAt = 0;
@@ -54,6 +62,34 @@ function showToast(msg) {
 
 function setStreamFlag(show) {
   el.streamFlag.classList.toggle('show', !!show);
+}
+
+// 实际画面方向：自动模式跟随帧的宽高比，手动模式按用户选择
+function effectiveOrientation() {
+  if (orientationMode !== 'auto') return orientationMode;
+  // 首帧未到时保持窗口现有方向，避免先误切成竖屏再切回来
+  if (!canvasWidth || !canvasHeight) return currentOrientation;
+  return canvasWidth > canvasHeight ? 'landscape' : 'portrait';
+}
+
+// 每次帧尺寸变化都会调用，但只有实际方向改变时才通知主进程调整窗口
+function applyOrientation() {
+  const next = effectiveOrientation();
+  el.body.dataset.orientation = next;
+  el.orientationBtn.textContent = ORIENTATION_LABELS[orientationMode];
+  el.orientationBtn.title = `画面方向：${ORIENTATION_LABELS[orientationMode]}（点击切换）`;
+  if (next === currentOrientation) return;
+  currentOrientation = next;
+  try { api.mirrorApplyOrientation(next); } catch (_) {}
+}
+
+function cycleOrientation() {
+  const index = ORIENTATION_MODES.indexOf(orientationMode);
+  orientationMode = ORIENTATION_MODES[(index + 1) % ORIENTATION_MODES.length];
+  try { localStorage.setItem('phonescreen.orientation', orientationMode); } catch (_) {}
+  try { api.setOrientationMode(orientationMode); } catch (_) {}
+  applyOrientation();
+  showToast(`画面方向：${ORIENTATION_LABELS[orientationMode]}`);
 }
 
 function sendInput(payload) {
@@ -217,6 +253,11 @@ function ensureCanvasSize(w, h) {
     canvasHeight = h;
     el.canvas.width = w;
     el.canvas.height = h;
+    // 外壳比例实时跟随画面，横屏帧会被正确地显示为宽屏，避免上下大片黑边
+    if (w > 0 && h > 0) {
+      el.body.style.setProperty('--screen-ratio', `${w} / ${h}`);
+      applyOrientation();
+    }
   }
 }
 
@@ -311,6 +352,17 @@ async function init() {
   let savedControl = '1';
   try { savedControl = localStorage.getItem('phonescreen.control') || '1'; } catch (_) {}
   setControlEnabled(savedControl !== '0', false);
+
+  // 恢复画面方向偏好，并让窗口从实际方向起步（自动模式收到帧后再跟随画面切换）
+  let savedOrientation = 'auto';
+  try { savedOrientation = await api.getOrientationMode(); } catch (_) {}
+  if (!ORIENTATION_MODES.includes(savedOrientation)) savedOrientation = 'auto';
+  orientationMode = savedOrientation;
+  // 以窗口实际方向为起点，避免自动模式下首帧前被误切
+  try { currentOrientation = await api.getMirrorOrientation(); } catch (_) {}
+  if (currentOrientation !== 'landscape') currentOrientation = 'portrait';
+  applyOrientation();
+
   try {
     const info = await api.getInfo();
     viewUrl = info.viewUrl || (info.streamUrl
@@ -361,6 +413,8 @@ el.shellSelect.addEventListener('change', async () => {
   await api.setShellStyle(style);
   showToast('外形已切换');
 });
+
+el.orientationBtn.addEventListener('click', cycleOrientation);
 
 el.controlBtn.addEventListener('click', () => setControlEnabled(!controlEnabled));
 for (const button of el.navBar.querySelectorAll('[data-global]')) {

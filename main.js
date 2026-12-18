@@ -10,6 +10,36 @@ let mainWindow = null;
 let mirrorWindow = null;
 let shellStyle = 'classic';
 let tokenFilePath = null;
+// 投屏窗口方向：窗口当前方向 + 用户偏好的方向模式（自动/竖屏/横屏）
+let mirrorOrientation = 'portrait';
+let orientationMode = 'auto';
+const mirrorSizes = {
+  portrait: [420, 780],
+  landscape: [780, 470]
+};
+// 横竖屏切换窗口尺寸动画的状态
+let orientationAnimTimer = null;
+let orientationAnimating = false;
+
+function getOrientationFilePath(name) {
+  return path.join(app.getPath('userData'), name);
+}
+
+function loadSavedValue(name, allowed, fallback) {
+  try {
+    const saved = fs.readFileSync(getOrientationFilePath(name), 'utf8').trim();
+    if (allowed.includes(saved)) return saved;
+  } catch (_) {}
+  return fallback;
+}
+
+function saveValue(name, value) {
+  try {
+    const filePath = getOrientationFilePath(name);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, value, 'utf8');
+  } catch (_) {}
+}
 
 function getTokenFilePath() {
   if (!tokenFilePath) {
@@ -92,11 +122,16 @@ function createMirrorWindow() {
     hideMainWindow();
     return;
   }
+  // 按上次的方向创建窗口，避免横屏用户启动时先闪一下竖屏窗口
+  mirrorOrientation = orientationMode === 'auto'
+    ? loadSavedValue('mirror-orientation.txt', ['portrait', 'landscape'], 'portrait')
+    : orientationMode;
+  const [initialWidth, initialHeight] = mirrorSizes[mirrorOrientation];
   mirrorWindow = new BrowserWindow({
-    width: 420,
-    height: 780,
+    width: initialWidth,
+    height: initialHeight,
     minWidth: 260,
-    minHeight: 460,
+    minHeight: 300,
     title: '投屏窗口 - 手机同屏',
     frame: false,
     resizable: true,
@@ -113,7 +148,15 @@ function createMirrorWindow() {
     if (mirrorWindow && !mirrorWindow.isDestroyed()) mirrorWindow.show();
   });
   mirrorWindow.loadFile(path.join(__dirname, 'renderer', 'mirror.html'));
+  // 记住用户手动调整过的窗口尺寸，横竖屏来回切换时各自恢复；
+  // 动画期间的尺寸是中间过渡态，不能覆盖用户保存的尺寸
+  mirrorWindow.on('resize', () => {
+    if (!mirrorWindow || mirrorWindow.isDestroyed() || mirrorWindow.isMaximized()) return;
+    if (orientationAnimating) return;
+    mirrorSizes[mirrorOrientation] = mirrorWindow.getSize();
+  });
   mirrorWindow.on('closed', () => {
+    stopSizeAnimation();
     mirrorWindow = null;
     // 关闭投屏窗口即结束投屏，避免只留主界面却仍在推流
     if (server.getState().state === 'connected') server.disconnect();
@@ -219,6 +262,80 @@ ipcMain.handle('mirror-minimize', () => {
   if (mirrorWindow && !mirrorWindow.isDestroyed()) mirrorWindow.minimize();
 });
 
+// ---- 横竖屏 ----
+
+// 停止正在进行的窗口尺寸动画
+function stopSizeAnimation() {
+  if (orientationAnimTimer) {
+    clearInterval(orientationAnimTimer);
+    orientationAnimTimer = null;
+  }
+  orientationAnimating = false;
+}
+
+// 以缓动动画把投屏窗口从当前尺寸过渡到目标尺寸，中心点保持不动。
+// 分帧 setBounds 逐步逼近，视觉上平滑；结束后才落定到精确尺寸。
+function animateMirrorSize(targetWidth, targetHeight) {
+  if (!mirrorWindow || mirrorWindow.isDestroyed()) return;
+  const startBounds = mirrorWindow.getBounds();
+  const startW = startBounds.width;
+  const startH = startBounds.height;
+  if (startW === targetWidth && startH === targetHeight) return;
+
+  stopSizeAnimation();
+  // 保持窗口中心不变，避免以左上角为锚点造成画面跳动
+  const centerX = startBounds.x + startW / 2;
+  const centerY = startBounds.y + startH / 2;
+  const targetX = Math.round(centerX - targetWidth / 2);
+  const targetY = Math.round(centerY - targetHeight / 2);
+
+  const durationMs = 320;
+  const stepMs = 16;
+  const totalSteps = Math.max(1, Math.round(durationMs / stepMs));
+  let step = 0;
+  orientationAnimating = true;
+  orientationAnimTimer = setInterval(() => {
+    step++;
+    if (!mirrorWindow || mirrorWindow.isDestroyed()) {
+      stopSizeAnimation();
+      return;
+    }
+    const t = Math.min(step / totalSteps, 1);
+    // easeInOutCubic：起步和收尾都平滑
+    const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const w = Math.round(startW + (targetWidth - startW) * eased);
+    const h = Math.round(startH + (targetHeight - startH) * eased);
+    const x = Math.round(startBounds.x + (targetX - startBounds.x) * eased);
+    const y = Math.round(startBounds.y + (targetY - startBounds.y) * eased);
+    mirrorWindow.setBounds({ x, y, width: w, height: h });
+    if (t >= 1) stopSizeAnimation();
+  }, stepMs);
+}
+
+ipcMain.handle('get-orientation-mode', () => orientationMode);
+
+ipcMain.handle('set-orientation-mode', (_event, mode) => {
+  if (['auto', 'portrait', 'landscape'].includes(mode)) {
+    orientationMode = mode;
+    saveValue('orientation-mode.txt', mode);
+  }
+  return orientationMode;
+});
+
+ipcMain.handle('get-mirror-orientation', () => mirrorOrientation);
+
+// 由投屏页根据画面帧比例/用户选择计算出的实际方向，主进程据此调整窗口尺寸
+ipcMain.handle('mirror-apply-orientation', (_event, orientation) => {
+  const next = orientation === 'landscape' ? 'landscape' : 'portrait';
+  if (next === mirrorOrientation) return next;
+  mirrorOrientation = next;
+  saveValue('mirror-orientation.txt', next);
+  if (!mirrorWindow || mirrorWindow.isDestroyed()) return next;
+  const [width, height] = mirrorSizes[next] || [420, 780];
+  animateMirrorSize(width, height);
+  return next;
+});
+
 ipcMain.handle('get-shell-style', () => shellStyle);
 
 ipcMain.handle('set-shell-style', (_event, style) => {
@@ -266,6 +383,7 @@ ipcMain.handle('open-wireless-receiver', async () => {
 });
 
 app.whenReady().then(() => {
+  orientationMode = loadSavedValue('orientation-mode.txt', ['auto', 'portrait', 'landscape'], 'auto');
   server.setToken(loadPairCode(), false);
   server.start();
   createWindow();

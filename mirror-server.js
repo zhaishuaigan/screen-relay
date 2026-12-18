@@ -280,7 +280,22 @@ class MirrorServer {
     this.setState('connected', { ...this.phoneInfo });
 
     ws.on('message', (data, isBinary) => {
-      if (!isBinary) return;
+      if (!isBinary) {
+        // 手机横竖屏切换后上报新的真实分辨率，同步到电脑端状态栏
+        try {
+          const message = JSON.parse(data.toString());
+          if (message && message.type === 'device'
+              && Number(message.width) > 0 && Number(message.height) > 0) {
+            this.phoneInfo = {
+              ...this.phoneInfo,
+              width: Number(message.width),
+              height: Number(message.height)
+            };
+            this.setState('connected', { ...this.phoneInfo });
+          }
+        } catch (_) {}
+        return;
+      }
       // 允许最高约 40 FPS，手机端目标 30 FPS；避免旧版 25 FPS 上限造成顿挫
       if (Date.now() - this.lastFrameAt < 25) return;
       this.publishFrame(Buffer.from(data));
