@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">手机同屏</string>
+    <string name="remote_access_label">手机同屏 - 鼠标控制</string>
+    <string name="remote_ime_label">手机同屏远程输入法</string>
     <string name="hint_host">电脑 IP，例如 192.168.1.10</string>
     <string name="hint_port">端口</string>
     <string name="hint_token">6 位配对码</string>
@@ -9,5 +11,5 @@
     <string name="stop">停止投屏</string>
     <string name="status_initial">扫描电脑上的二维码，或手动输入连接信息</string>
     <string name="tips_title">使用步骤</string>
-    <string name="tips">1. 确保手机与电脑连接同一个 Wi-Fi\n2. 在电脑打开「手机同屏」，用本 App 扫描二维码\n3. 点击开始投屏，允许屏幕录制\n4. 手机画面将实时显示在电脑上</string>
+    <string name="tips">1. 确保手机与电脑连接同一个 Wi-Fi\n2. 在电脑打开「手机同屏」，用本 App 扫描二维码\n3. 如需电脑操作手机，先在上方开启无障碍服务与远程输入法\n4. 点击开始投屏，允许屏幕录制\n5. 电脑投屏窗口中可用鼠标点击/滑动、键盘输入</string>
 </resources>

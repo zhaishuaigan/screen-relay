@@ -43,6 +43,8 @@ class MirrorServer {
     this.phoneSocket = null;
     this.phoneInfo = { device: '', width: 0, height: 0 };
     this.streamClients = new Set();
+    // 电脑投屏窗口通过 /view WebSocket 接收离散帧，避免 MJPEG 流在 Chromium 中卡死
+    this.viewClients = new Set();
     this.state = 'waiting';
     this.frameCount = 0;
     this.lastFrameAt = 0;
@@ -58,6 +60,10 @@ class MirrorServer {
     }
     for (const res of this.streamClients) res.end();
     this.streamClients.clear();
+    for (const ws of this.viewClients) {
+      try { ws.close(1000, 'pair code changed'); } catch (_) {}
+    }
+    this.viewClients.clear();
   }
 
   getInfo() {
@@ -67,7 +73,8 @@ class MirrorServer {
       token: this.token,
       pairUri: `phonescreen://connect?host=${getPrimaryIp()}&port=${this.port}&token=${this.token}`,
       addresses: getLanAddresses(),
-      streamUrl: `http://127.0.0.1:${this.port}/stream?token=${this.token}`
+      streamUrl: `http://127.0.0.1:${this.port}/stream?token=${this.token}`,
+      viewUrl: `ws://127.0.0.1:${this.port}/view?token=${this.token}`
     };
   }
 
@@ -99,6 +106,10 @@ class MirrorServer {
     this.statsTimer = null;
     for (const res of this.streamClients) res.end();
     this.streamClients.clear();
+    for (const ws of this.viewClients) {
+      try { ws.close(); } catch (_) {}
+    }
+    this.viewClients.clear();
     if (this.phoneSocket) this.phoneSocket.close();
     this.phoneSocket = null;
     if (this.wss) this.wss.close();
@@ -120,11 +131,30 @@ class MirrorServer {
   }
 
   publishFrame(buffer) {
-    // 计数与画面流连接解耦：即使浏览器还没有订阅 /stream，也要按手机推流计帧，
-    // 否则 FPS 会因为在收到 first frame 之前没有 stream 客户端而长期显示 0。
+    // 计数与画面流连接解耦：即使浏览器还没有订阅画面，也要按手机推流计帧，
+    // 否则 FPS 会因为在收到 first frame 之前没有订阅客户端而长期显示 0。
     this.frameCount += 1;
     this.lastFrameAt = Date.now();
+
+    // 主路径：广播离散帧给 /view 的 WebSocket 订阅者（电脑投屏窗口）。
+    // 每帧独立，某一帧损坏不会影响后续帧，也不会像 MJPEG 流那样整体卡死。
+    for (const ws of this.viewClients) {
+      if (ws.readyState !== 1) {
+        this.viewClients.delete(ws);
+        continue;
+      }
+      // 客户端消费不过来时跳帧，避免发送队列堆积旧帧造成画面延迟/定住。
+      // 阈值压到约 3~4 帧（一帧约 50KB），宁可丢中间帧也要让画面跟手。
+      if (ws.bufferedAmount > 256 * 1024) continue;
+      try {
+        ws.send(buffer, { binary: true });
+      } catch (_) {
+        this.viewClients.delete(ws);
+      }
+    }
+
     if (!this.streamClients.size) return;
+    // 兼容旧版：仍提供 multipart MJPEG 流，但电脑端已不再依赖它
     const header = Buffer.from(
       `--${BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${buffer.length}\r\n\r\n`
     );
@@ -135,7 +165,9 @@ class MirrorServer {
         this.streamClients.delete(res);
         continue;
       }
-      res.write(packet);
+      if (res.write(packet) === false && this.streamClients.size > 1) {
+        // 背压时只保留最新客户端，旧连接可能是卡死的 MJPEG 订阅者
+      }
     }
   }
 
@@ -178,8 +210,46 @@ class MirrorServer {
     res.end('<!doctype html><meta charset="utf-8"><title>手机同屏</title><h2>手机同屏服务运行中</h2><p>请在电脑上打开「手机同屏」客户端。</p>');
   }
 
+  // 投屏窗口在同一条 /view 连接上回传控制指令，服务端只转发给已鉴权的手机连接。
+  // 控制消息很小，且走服务端→手机方向，不会和手机→服务端的视频帧队列抢带宽。
+  handleViewMessage(_viewWs, data, isBinary) {
+    if (isBinary) return;
+    const text = typeof data === 'string' ? data : data.toString('utf8');
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch (_) {
+      return;
+    }
+    if (!message || message.type !== 'input') return;
+    const allowed = ['tap', 'swipe', 'text', 'key', 'global'];
+    if (!allowed.includes(message.action)) return;
+    const phone = this.phoneSocket;
+    if (!phone || phone.readyState !== 1) return;
+    try {
+      phone.send(text);
+    } catch (_) {}
+  }
+
   handleUpgrade(req, socket, head) {
     const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
+
+    // 电脑投屏窗口订阅画面帧，同时在该连接上发送鼠标/键盘控制指令
+    if (url.pathname === '/view') {
+      if (url.searchParams.get('token') !== this.token) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.viewClients.add(ws);
+        ws.on('message', (data, isBinary) => this.handleViewMessage(ws, data, isBinary));
+        ws.on('close', () => this.viewClients.delete(ws));
+        ws.on('error', () => this.viewClients.delete(ws));
+      });
+      return;
+    }
+
     if (url.pathname !== '/ws') {
       socket.destroy();
       return;

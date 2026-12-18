@@ -10,8 +10,10 @@ import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ProgressBar;
@@ -47,6 +49,10 @@ public class MainActivity extends AppCompatActivity {
     private Button btnStart;
     private Button btnStop;
     private Button btnScan;
+    private Button btnAccessibility;
+    private Button btnImeSettings;
+    private Button btnImeSwitch;
+    private TextView tvControlStatus;
 
     private MediaProjectionManager projectionManager;
     private volatile boolean serviceRunning = false;
@@ -90,6 +96,10 @@ public class MainActivity extends AppCompatActivity {
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
         btnScan = findViewById(R.id.btnScan);
+        btnAccessibility = findViewById(R.id.btnAccessibility);
+        btnImeSettings = findViewById(R.id.btnImeSettings);
+        btnImeSwitch = findViewById(R.id.btnImeSwitch);
+        tvControlStatus = findViewById(R.id.tvControlStatus);
 
         projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
 
@@ -107,10 +117,36 @@ public class MainActivity extends AppCompatActivity {
         btnStart.setOnClickListener(v -> startMirror());
         btnStop.setOnClickListener(v -> stopMirror());
 
+        btnAccessibility.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                Toast.makeText(this, "找到「手机同屏」并打开它，即可用电脑鼠标点击/滑动手机", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "无法打开无障碍设置，请到系统设置中手动开启", Toast.LENGTH_LONG).show();
+            }
+        });
+        btnImeSettings.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
+                Toast.makeText(this, "找到「手机同屏远程输入法」并勾选启用", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "无法打开输入法设置，请到系统设置中手动开启", Toast.LENGTH_LONG).show();
+            }
+        });
+        btnImeSwitch.setOnClickListener(v -> {
+            try {
+                InputMethodManager manager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (manager != null) manager.showInputMethodPicker();
+            } catch (Exception e) {
+                Toast.makeText(this, "请到系统输入法列表中手动切换", Toast.LENGTH_LONG).show();
+            }
+        });
+
         // 先恢复上次保存的连接信息，再用本次扫码/深链的信息覆盖
         restoreSavedInfo();
         handleDeepLink(getIntent());
         requestNotificationPermissionIfNeeded();
+        updateControlStatus();
     }
 
     /** 启动时回填上次保存的电脑 IP、端口与配对码，方便直接点「开始投屏」。 */
@@ -124,6 +160,23 @@ public class MainActivity extends AppCompatActivity {
         if (!TextUtils.isEmpty(host) && !TextUtils.isEmpty(token)) {
             tvStatus.setText("已恢复上次连接信息，点击「开始投屏」即可连接");
         }
+    }
+
+    /** 显示鼠标/键盘权限状态，方便用户在开始投屏前确认。 */
+    private void updateControlStatus() {
+        boolean mouse = RemoteControlService.isConnected();
+        boolean keyboard = RemoteImeService.isActive();
+        String status;
+        if (mouse && keyboard) {
+            status = "鼠标控制：已开启 · 键盘输入：已启用";
+        } else if (mouse) {
+            status = "鼠标控制：已开启 · 键盘输入：未启用（可打字到输入框）";
+        } else if (keyboard) {
+            status = "鼠标控制：未开启 · 键盘输入：已启用";
+        } else {
+            status = "鼠标控制：未开启 · 键盘输入：使用无障碍兜底";
+        }
+        tvControlStatus.setText(status);
     }
 
     @Override
@@ -227,6 +280,9 @@ public class MainActivity extends AppCompatActivity {
         }
 
         ConfigStore.save(this, host, portStr, token);
+        if (!RemoteControlService.isConnected()) {
+            Toast.makeText(this, "未开启无障碍服务，电脑端暂不能用鼠标点击手机", Toast.LENGTH_LONG).show();
+        }
         tvStatus.setText("正在申请屏幕录制权限…");
         setLoading(true);
         btnStart.setEnabled(false);
@@ -297,6 +353,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         serviceRunning = CaptureService.isRunning();
+        updateControlStatus();
         btnStart.setEnabled(!serviceRunning);
         btnStop.setEnabled(serviceRunning);
         if (serviceRunning) {

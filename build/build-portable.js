@@ -29,6 +29,7 @@ const sourceFiles = [
   'renderer/mirror.css',
   'renderer/mirror.js',
   'build/phone-screen-loading.ps1',
+  'build/launch-loading.vbs',
   'build/portable-cache.nsi',
   'build/icon.ico'
 ];

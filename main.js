@@ -100,12 +100,17 @@ function createMirrorWindow() {
     title: '投屏窗口 - 手机同屏',
     frame: false,
     resizable: true,
+    show: false,
     backgroundColor: '#dbe8fb',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false
     }
+  });
+  // 页面渲染完成后再显示，避免窗口先弹出一个未绘制的黑/白框
+  mirrorWindow.once('ready-to-show', () => {
+    if (mirrorWindow && !mirrorWindow.isDestroyed()) mirrorWindow.show();
   });
   mirrorWindow.loadFile(path.join(__dirname, 'renderer', 'mirror.html'));
   mirrorWindow.on('closed', () => {
@@ -127,12 +132,17 @@ function createWindow() {
     minHeight: 580,
     title: '手机同屏',
     frame: false,
+    show: false,
     backgroundColor: '#eaf1fb',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false
     }
+  });
+  // 内容就绪后再显示，消除启动瞬间闪过的深色/空白窗口
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -161,7 +171,7 @@ ipcMain.handle('refresh-pair-code', async (_event, host) => {
   savePairCode(code);
   server.setToken(code);
   const info = await buildQr(host);
-  broadcast('token-change', { token: code, streamUrl: info.streamUrl });
+  broadcast('token-change', { token: code, streamUrl: info.streamUrl, viewUrl: info.viewUrl });
   return info;
 });
 

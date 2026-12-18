@@ -34,13 +34,15 @@ FunctionEnd
 Function StartLoadingUi
   SetOutPath $PLUGINSDIR
   File /oname=$PLUGINSDIR\phone-screen-loading.ps1 "${BUILD_RESOURCES_DIR}\phone-screen-loading.ps1"
+  File /oname=$PLUGINSDIR\launch-loading.vbs "${BUILD_RESOURCES_DIR}\launch-loading.vbs"
 
   StrCpy $LOADING_FLAG "$PLUGINSDIR\phone-screen-loading.flag"
   FileOpen $R1 "$LOADING_FLAG" w
   FileWrite $R1 "1"
   FileClose $R1
 
-  Exec '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\phone-screen-loading.ps1" -Flag "$LOADING_FLAG"'
+  ; 通过 wscript 以隐藏窗口方式启动 PowerShell，避免控制台黑框闪现
+  Exec '"$WINDIR\System32\wscript.exe" "$PLUGINSDIR\launch-loading.vbs" "$LOADING_FLAG" "$PLUGINSDIR\phone-screen-loading.ps1"'
 FunctionEnd
 
 Function StopLoadingUi

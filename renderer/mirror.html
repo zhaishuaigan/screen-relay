@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; img-src 'self' data: http://127.0.0.1:*; style-src 'self' 'unsafe-inline';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; img-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline';" />
   <title>投屏窗口 - 手机同屏</title>
   <link rel="stylesheet" href="mirror.css" />
 </head>
@@ -22,6 +22,7 @@
           <option value="retro">复古按键</option>
         </select>
       </label>
+      <button id="controlBtn" class="m-btn on" type="button" title="开启/关闭鼠标键盘控制">控制已开</button>
       <button id="topBtn" class="m-btn" type="button" title="置顶/取消置顶">置顶</button>
       <button id="minBtn" class="m-btn icon-btn" type="button" title="最小化" aria-label="最小化">
         <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
@@ -37,11 +38,17 @@
       <div class="phone-shell" id="phoneShell">
         <div class="phone-notch" aria-hidden="true"></div>
         <div class="phone-screen">
-          <img id="screenStream" alt="手机画面" draggable="false" />
+          <canvas id="screenStream" tabindex="0" aria-label="手机画面，可点击操作"></canvas>
           <div class="screen-placeholder" id="placeholder">正在等待画面…</div>
+          <div class="screen-flag" id="streamFlag">画面连接失败 · 正在重试…</div>
         </div>
         <div class="phone-button" aria-hidden="true"></div>
       </div>
+    </div>
+    <div class="m-nav" id="navBar">
+      <button type="button" data-global="back" title="返回">‹ 返回</button>
+      <button type="button" data-global="home" title="主页">⌂ 主页</button>
+      <button type="button" data-global="recents" title="最近任务">▤ 最近</button>
     </div>
     <div class="m-info">
       <span id="deviceName">--</span>
@@ -50,7 +57,7 @@
       <span class="sep">·</span>
       <span id="fpsText">-- FPS</span>
     </div>
-    <div class="resize-hint" id="resizeHint">拖动窗口边缘可调整大小</div>
+    <div class="resize-hint" id="resizeHint">点击操作 · 键盘输入 · 滚轮滚动 · 右键返回</div>
   </main>
 
   <div id="toast" class="toast hidden"></div>

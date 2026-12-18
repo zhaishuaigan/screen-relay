@@ -92,14 +92,17 @@ body { display: flex; flex-direction: column; }
   background: #0f172a;
   contain: paint;
 }
-.phone-screen img {
+.phone-screen canvas {
+  position: absolute; inset: 0;
   width: 100%; height: 100%;
   object-fit: contain;
   display: block;
   background: #0f172a;
   transform: translateZ(0);
   backface-visibility: hidden;
-  will-change: contents;
+  outline: none;
+  cursor: default;
+  touch-action: none;
 }
 .screen-placeholder {
   position: absolute; inset: 0;
@@ -107,6 +110,33 @@ body { display: flex; flex-direction: column; }
   color: #93a4c0; font-size: 13px;
   pointer-events: none;
 }
+.screen-flag {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  background: rgba(15,23,42,.78); color: #fff; font-size: 11px;
+  padding: 5px 10px; border-radius: 20px; white-space: nowrap;
+  opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 4;
+}
+.screen-flag.show { opacity: 1; }
+
+/* 远程控制导航键：独立放在手机外壳下方，不遮挡画面 */
+.m-nav {
+  display: none;
+  flex: 0 0 auto;
+  align-self: center;
+  gap: 6px;
+  padding: 5px 7px;
+  background: rgba(15,23,42,.78);
+  border-radius: 16px;
+  box-shadow: 0 3px 10px rgba(15,23,42,.2);
+}
+body[data-control="on"] .m-nav { display: flex; }
+.m-nav button {
+  font: inherit; font-size: 11px; line-height: 1;
+  color: #fff; background: rgba(255,255,255,.14);
+  border: 1px solid rgba(255,255,255,.22);
+  border-radius: 14px; padding: 6px 10px; cursor: pointer;
+}
+.m-nav button:hover { background: rgba(255,255,255,.3); }
 
 /* ---- 外壳样式 ---- */
 /* 刘海屏 */

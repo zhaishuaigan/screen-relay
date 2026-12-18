@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.WindowManager;
@@ -39,18 +40,24 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okio.ByteString;
 
+import org.json.JSONObject;
+
 public class CaptureService extends Service {
 
     private static final String TAG = "PhoneScreenCapture";
     private static final String CHANNEL_ID = "phonescreen_capture";
     private static final int NOTIFY_ID = 2026;
     private static final String ACTION_STOP = "com.phonescreen.mirror.STOP";
-    private static final int MAX_WIDTH = 720;
+    private static final int MAX_WIDTH = 640;
     private static final long FRAME_INTERVAL_MS = 33; // 目标约 30 FPS
-    private static final long MAX_WS_QUEUE_BYTES = 512 * 1024;
-    private static final int JPEG_QUALITY_DEFAULT = 72;
-    private static final int JPEG_QUALITY_MIN = 58;
-    private static final int JPEG_QUALITY_MAX = 78;
+    // 队列积压上限压到约 1~2 帧：Wi-Fi 慢时不让旧帧堆积几秒再一次性排空，
+    // 否则表现就是画面定住、过一会突然跳一下。宁可主动跳帧也不要延迟累积。
+    private static final long MAX_WS_QUEUE_BYTES = 120 * 1024;
+    // 先流畅后清晰：以中低质量起步，让首帧就能快速编码，
+    // 之后根据编码耗时缓慢提升清晰度，避免冷启动时卡在高质量上
+    private static final int JPEG_QUALITY_DEFAULT = 60;
+    private static final int JPEG_QUALITY_MIN = 52;
+    private static final int JPEG_QUALITY_MAX = 72;
 
     static volatile boolean running = false;
     static volatile String lastMessage = "";
@@ -68,6 +75,8 @@ public class CaptureService extends Service {
 
     private WebSocket webSocket;
     private OkHttpClient httpClient;
+    private int displayWidth = 1;
+    private int displayHeight = 1;
 
     private Bitmap reusableBitmap;
     private int[] reusablePixels;
@@ -159,9 +168,13 @@ public class CaptureService extends Service {
             mediaProjection.registerCallback(projectionCallback, captureHandler);
 
             int[] size = getDisplaySize();
-            int width = size[0];
-            int height = size[1];
+            displayWidth = size[0];
+            displayHeight = size[1];
             int density = size[2];
+            // 控制指令使用比例坐标，安卓端按真实屏幕尺寸还原，投屏缩放不影响点击位置
+            RemoteInputController.configure(displayWidth, displayHeight);
+            int width = displayWidth;
+            int height = displayHeight;
             if (width > MAX_WIDTH) {
                 float scale = (float) MAX_WIDTH / width;
                 height = Math.round(height * scale);
@@ -169,6 +182,19 @@ public class CaptureService extends Service {
             }
             width &= ~1;
             height &= ~1;
+
+            String device = Build.MANUFACTURER + " " + Build.MODEL;
+            String wsUrl = "ws://" + host + ":" + port + "/ws"
+                    + "?token=" + urlEncode(token == null ? "" : token)
+                    + "&device=" + urlEncode(device)
+                    + "&w=" + width + "&h=" + height;
+
+            // 提前异步发起 WebSocket 握手，与编码器预热重叠，缩短首帧等待
+            connectWebSocket(wsUrl, width, height, device);
+
+            // 首帧前先分配像素缓冲并预热 JPEG 编码器（Skia 初始化 + ART JIT），
+            // 避免第一帧现场分配 4.x MB 数组、也不必冷启动编码器造成开头卡顿
+            warmupEncoder(width, height);
 
             imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
             imageReader.setOnImageAvailableListener(this::onImageAvailable, captureHandler);
@@ -178,14 +204,6 @@ public class CaptureService extends Service {
                     width, height, density,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     imageReader.getSurface(), null, captureHandler);
-
-            String device = Build.MANUFACTURER + " " + Build.MODEL;
-            String wsUrl = "ws://" + host + ":" + port + "/ws"
-                    + "?token=" + urlEncode(token == null ? "" : token)
-                    + "&device=" + urlEncode(device)
-                    + "&w=" + width + "&h=" + height;
-
-            connectWebSocket(wsUrl, width, height, device);
         } catch (Throwable t) {
             Log.e(TAG, "startCapture failed", t);
             fail("启动投屏失败：" + t.getMessage());
@@ -211,6 +229,15 @@ public class CaptureService extends Service {
             @Override
             public void onMessage(WebSocket ws, String text) {
                 super.onMessage(ws, text);
+                if (TextUtils.isEmpty(text)) return;
+                try {
+                    JSONObject message = new JSONObject(text);
+                    if ("input".equals(message.optString("type", ""))) {
+                        RemoteInputController.handle(message);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "invalid control message", t);
+                }
             }
 
             @Override
@@ -232,34 +259,73 @@ public class CaptureService extends Service {
 
     private void onImageAvailable(ImageReader reader) {
         if (stopping || webSocket == null) return;
-        // Wi-Fi 较慢时 OkHttp 会排队，超过阈值就跳帧，避免画面延迟越来越高
-        if (webSocket.queueSize() > MAX_WS_QUEUE_BYTES) return;
-        long now = System.currentTimeMillis();
-        if (now - lastFrameTime < FRAME_INTERVAL_MS) return;
-        lastFrameTime = now;
-
+        // 必须先取走并关闭 image，再决定是否编码发送。
+        // 若在限帧/队列判断处直接 return，ImageReader 的缓冲区(3 张)会被占满，
+        // VirtualDisplay 随即停止送帧，表现就是电脑画面卡住不动。
         Image image = reader.acquireLatestImage();
         if (image == null) return;
         try {
+            long now = System.currentTimeMillis();
+            long queued = webSocket.queueSize();
+
+            // 网络队列积压是主信号：Wi-Fi 慢时先按队列降质量、缩小帧体积，
+            // 让发送队列尽快排空。即使本帧要跳过也要先调，才能尽快降下来。
+            tuneQualityForNetwork(queued);
+
+            // 队列积压超过上限就跳帧，绝不让旧帧堆积几秒再一次性涌出（定住跳帧的根因）
+            if (queued > MAX_WS_QUEUE_BYTES) return;
+            if (now - lastFrameTime < FRAME_INTERVAL_MS) return;
+            lastFrameTime = now;
+
             long encodeStart = System.currentTimeMillis();
             byte[] jpeg = imageToJpeg(image);
             long encodeCost = System.currentTimeMillis() - encodeStart;
-            adjustQuality(encodeCost);
+            // 只有队列基本排空、编码也快，才缓慢回升清晰度；网络一有压力立刻让位
+            if (queued < 24 * 1024 && encodeCost < 16 && jpegQuality < JPEG_QUALITY_MAX) {
+                jpegQuality += 1;
+            }
             if (jpeg != null && webSocket != null) {
                 webSocket.send(ByteString.of(jpeg));
             }
         } catch (Throwable t) {
             Log.w(TAG, "frame error", t);
         } finally {
+            // 无论是否发送，都要关闭 image 释放缓冲区
             image.close();
         }
     }
 
-    private void adjustQuality(long encodeCost) {
-        if (encodeCost > 42 && jpegQuality > JPEG_QUALITY_MIN) {
-            jpegQuality -= 2;
-        } else if (encodeCost < 16 && jpegQuality < JPEG_QUALITY_MAX) {
-            jpegQuality += 1;
+    // 以网络发送队列的长度为主信号调节画质：
+    // 队列越满说明 Wi-Fi 越慢，越要降质量减小每帧体积，从根源上加快排空。
+    // 只有在队列空闲时才允许回升，避免"编码快→升质量→更大帧→更堵"的恶性循环。
+    private void tuneQualityForNetwork(long queued) {
+        if (queued > MAX_WS_QUEUE_BYTES / 2 && jpegQuality > JPEG_QUALITY_MIN) {
+            jpegQuality = Math.max(JPEG_QUALITY_MIN, jpegQuality - 3);
+        } else if (queued > MAX_WS_QUEUE_BYTES / 4 && jpegQuality > JPEG_QUALITY_MIN) {
+            jpegQuality = Math.max(JPEG_QUALITY_MIN, jpegQuality - 1);
+        }
+    }
+
+    // 在首帧真正到来前完成一次性开销：分配像素缓冲 + 用纯色图跑几次 JPEG 编码，
+    // 触发 Skia 编码器初始化与 ART JIT 预热，让首帧与普通帧走同样的快速路径。
+    private void warmupEncoder(int width, int height) {
+        try {
+            if (bitmapWidth != width || bitmapHeight != height) {
+                reusableBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                reusablePixels = new int[width * height];
+                bitmapWidth = width;
+                bitmapHeight = height;
+            }
+            int solid = 0xFF202830;
+            java.util.Arrays.fill(reusablePixels, solid);
+            reusableBitmap.setPixels(reusablePixels, 0, width, 0, 0, width, height);
+            for (int i = 0; i < 3; i++) {
+                jpegOutput.reset();
+                reusableBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, jpegOutput);
+            }
+            Log.d(TAG, "encoder warmed up " + width + "x" + height);
+        } catch (Throwable t) {
+            Log.w(TAG, "encoder warmup failed", t);
         }
     }
 

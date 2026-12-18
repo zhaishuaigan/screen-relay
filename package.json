@@ -1,6 +1,6 @@
 {
   "name": "phone-screen-mirror",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "手机同屏 - 局域网内把手机画面投到电脑上",
   "main": "main.js",
   "scripts": {
