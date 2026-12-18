@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, screen } = require('electron');
 const { exec } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -145,7 +145,11 @@ function createMirrorWindow() {
   });
   // 页面渲染完成后再显示，避免窗口先弹出一个未绘制的黑/白框
   mirrorWindow.once('ready-to-show', () => {
-    if (mirrorWindow && !mirrorWindow.isDestroyed()) mirrorWindow.show();
+    if (mirrorWindow && !mirrorWindow.isDestroyed()) {
+      // 沿用上次位置时可能已超出屏幕（换显示器/改分辨率），先拉回可见区再显示
+      keepMirrorWindowOnScreen();
+      mirrorWindow.show();
+    }
   });
   mirrorWindow.loadFile(path.join(__dirname, 'renderer', 'mirror.html'));
   // 记住用户手动调整过的窗口尺寸，横竖屏来回切换时各自恢复；
@@ -273,6 +277,34 @@ function stopSizeAnimation() {
   orientationAnimating = false;
 }
 
+// 横竖屏切换后，若窗口超出所在显示器可见区，把它平移回屏幕内。
+// 只调整位置、不改变尺寸：优先让窗口完整落在工作区；窗口比工作区还大时，
+// 至少保证左上角和标题栏可见，方便用户拖动。
+function keepMirrorWindowOnScreen() {
+  if (!mirrorWindow || mirrorWindow.isDestroyed()) return;
+  const bounds = mirrorWindow.getBounds();
+  // 以窗口当前所在显示器为准（多屏场景下 getDisplayMatching 取重叠最多的那块屏）
+  const display = screen.getDisplayMatching(bounds) || screen.getPrimaryDisplay();
+  const area = display.workArea;
+  const margin = 24; // 窗口过大时，至少露出这么多便于抓住
+
+  const clampAxis = (pos, size, min, max) => {
+    if (size <= max - min) {
+      // 窗口能完整放下：限制在 [min, max - size] 内
+      return Math.max(min, Math.min(pos, max - size));
+    }
+    // 窗口比工作区大：保证左上可见即可
+    return Math.max(min, Math.min(pos, max - margin));
+  };
+
+  const x = clampAxis(bounds.x, bounds.width, area.x, area.x + area.width);
+  const y = clampAxis(bounds.y, bounds.height, area.y, area.y + area.height);
+
+  if (x !== bounds.x || y !== bounds.y) {
+    mirrorWindow.setPosition(Math.round(x), Math.round(y));
+  }
+}
+
 // 以缓动动画把投屏窗口从当前尺寸过渡到目标尺寸，中心点保持不动。
 // 分帧 setBounds 逐步逼近，视觉上平滑；结束后才落定到精确尺寸。
 function animateMirrorSize(targetWidth, targetHeight) {
@@ -308,7 +340,11 @@ function animateMirrorSize(targetWidth, targetHeight) {
     const x = Math.round(startBounds.x + (targetX - startBounds.x) * eased);
     const y = Math.round(startBounds.y + (targetY - startBounds.y) * eased);
     mirrorWindow.setBounds({ x, y, width: w, height: h });
-    if (t >= 1) stopSizeAnimation();
+    if (t >= 1) {
+      stopSizeAnimation();
+      // 尺寸动画完成后，若窗口超出显示器可见区则移回屏幕内
+      keepMirrorWindowOnScreen();
+    }
   }, stepMs);
 }
 
