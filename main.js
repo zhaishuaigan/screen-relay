@@ -162,9 +162,9 @@ function createMirrorWindow() {
   mirrorWindow.on('closed', () => {
     stopSizeAnimation();
     mirrorWindow = null;
-    // 关闭投屏窗口只关闭画面显示，不中断投屏连接：
-    // 手机继续推流，稍后可从主窗口「打开投屏窗口」恢复画面，无需重新配对。
-    // 真正结束投屏由主窗口的「断开连接」按钮或手机端停止负责。
+    // 关闭投屏窗口即结束投屏：直接断开手机连接，避免主界面空留却仍在推流
+    if (server.getState().state === 'connected') server.disconnect();
+    // 返回主界面
     showMainWindow();
   });
   // 开始投屏后隐藏主界面，只显示投屏窗口
