@@ -107,6 +107,16 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  // 窗口此前被隐藏，渲染进程可能漏掉断连时的广播；显示时主动补推一次
+  // 当前状态与连接信息，确保主窗口一定回到扫码等待页且二维码有效。
+  try {
+    mainWindow.webContents.send('state-change', server.getState());
+    buildQr().then((info) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('info-change', info);
+      }
+    }).catch(() => {});
+  } catch (_) {}
 }
 
 // 隐藏主界面（开始投屏后只保留投屏窗口）

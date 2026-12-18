@@ -118,11 +118,23 @@ class MirrorServer {
   }
 
   disconnect() {
-    if (this.phoneSocket) {
-      this.phoneSocket.close(1000, 'disconnect by desktop');
-      return true;
+    const sock = this.phoneSocket;
+    const hadSocket = !!sock;
+    if (sock) {
+      // 先摘掉引用，确保下面的 close 事件不会再触发 setState('waiting')
+      this.phoneSocket = null;
     }
-    return false;
+    // 关窗时同步复位状态并广播，确保主窗口立即切回扫码等待页；
+    // 不能只依赖 socket 的异步 close 事件（可能延迟或根本不来）。
+    if (this.state !== 'waiting') {
+      this.phoneInfo = { device: '', width: 0, height: 0 };
+      this.setState('waiting');
+    }
+    // 真正关闭连接，让手机端停止推流。放在摘引用和状态复位之后。
+    if (sock) {
+      try { sock.close(1000, 'disconnect by desktop'); } catch (_) {}
+    }
+    return hadSocket;
   }
 
   setState(next, extra = {}) {

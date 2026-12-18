@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('mirrorApi', {
   getAlwaysOnTop: () => ipcRenderer.invoke('get-always-on-top'),
   toggleAlwaysOnTop: () => ipcRenderer.invoke('toggle-always-on-top'),
   onStateChange: (callback) => ipcRenderer.on('state-change', (_event, payload) => callback(payload)),
+  onInfoChange: (callback) => ipcRenderer.on('info-change', (_event, payload) => callback(payload)),
   onTokenChange: (callback) => ipcRenderer.on('token-change', (_event, payload) => callback(payload)),
   onStats: (callback) => ipcRenderer.on('stats', (_event, payload) => callback(payload)),
   onShellStyleChange: (callback) => ipcRenderer.on('shell-style-change', (_event, style) => callback(style))

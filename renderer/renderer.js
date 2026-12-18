@@ -122,6 +122,10 @@ el.refreshPairBtn.addEventListener('click', async () => {
 });
 
 api.onStateChange((payload) => setView(payload.state, payload));
+api.onInfoChange((info) => {
+  // 返回主窗口时刷新扫码信息，确保二维码/地址/端口与当前连接状态一致
+  if (info) applyInfo(info);
+});
 api.onTokenChange((payload) => {
   if (payload && payload.token) el.pairCode.textContent = payload.token;
 });
